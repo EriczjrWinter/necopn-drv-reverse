@@ -90,8 +90,9 @@ python player.py your_song.mid -o output.vgm --vgm
 *   **和 `necopn-drv-reverse-gai` 的区别**：GAI 是在 6 FM 的编制上外挂 SSG，靠实时溢出决策，因此有分配抖动；OPN 版把 SSG 当成**固定编制**，每个 MIDI 通道在加载时就锁定 FM 组或 SSG 组，只在组内抢音，同一通道永远不会 FM/SSG 横跳。
 *   **抢音策略**：沿用 NECOPN 的“大逃杀”——同通道释放槽 → 组内空闲槽 → 最高 MIDI 通道里最老的槽，被抢通道号更低就丢音。
 *   **SSG 音色**：包络参考 **MID2VGM beta 5** 的 SSG instrument table（psgtick ≈ 11.6 ms，decay2 可到 1.67 s/步），长音会持续/拖尾，而不是短促的 pluck。
+*   **GBGM 固定映射子模式（`--mode gbgm`）**：ch0–2 FM、ch3–5 SSG、ch9 15 面 SSG 鼓，ch6–15 丢弃；不做动态分配，ch3 与鼓共用 SSG A。默认 `--mode opn` 仍是 3 FM + 3 SSG 全旋律。
 *   **核心**：用 fmgen OPNA 的 ch0-2 + SSG 当 OPN 用（寄存器与 YM2203 的 FM 通道兼容）。
-*   **已知代价**：GM MIDI 不是为 3 FM + 3 SSG 写的，旋律通道多于 6 条时会丢音/抢音；鼓组完全放弃；SSG 只有方波，钢琴/弦乐/长音 pad 会明显“电子化”。这是 OPN 改编，不是 NECOPN 还原。
+*   **已知代价**：GM MIDI 不是为 3 FM + 3 SSG 写的，旋律通道多于 6 条时会丢音/抢音；**默认 `opn` 模式鼓组完全放弃**，`gbgm` 模式有 15 面 SSG 鼓但会盖掉 ch3；SSG 只有方波，钢琴/弦乐/长音 pad 会明显“电子化”。这是 OPN 改编，不是 NECOPN 还原。
 *   **免责声明**：这是实验性改编工具，**不是** `NECOPN.DRV` 的原生行为。
 
 ```bash
@@ -99,9 +100,30 @@ python experimental/opn-midi-synth/opn_synth.py your_song.mid -o out.wav
 python experimental/opn-midi-synth/opn_synth.py your_song.mid --list-channels
 python experimental/opn-midi-synth/opn_synth.py your_song.mid --ssg-channels 3,4,5
 python experimental/opn-midi-synth/opn_synth.py your_song.mid --solo ssg --duration 10 -o ssg.wav
+python experimental/opn-midi-synth/opn_synth.py your_song.mid --mode gbgm -o gbgm.wav
 ```
 
 详见 [experimental/opn-midi-synth/README_zh.md](experimental/opn-midi-synth/README_zh.md)。
+
+### 🧪 实验性分支：多蜂鸣器 MIDI 合成器 (`beeper-midi-synth`)
+位于 `experimental/beeper-midi-synth`。这个实验把“蜂鸣器”从单声道还原成 **N 个方波声部**：
+默认 16 个 voice，一个音符一个蜂鸣器，完整播放 MIDI 的复音；`--voices 1` 才回到
+单蜂鸣器 + 高速琶音的复古模式。
+
+*   **多蜂鸣器（默认）**：`--voices 16`，每个音符分配一个 50% 方波声部；voice 满时抢“开始最早、力度最低”的；自带 2 ms 淡入淡出和峰值归一化。
+*   **单蜂鸣器**：`--voices 1`，1-bit 方波 + 高速琶音；音量可用 sigma-delta 脉冲密度，`--onoff` 回到纯 1-bit。
+*   **音高**：8253 定时器 `f = 1193182 / divisor`，PIT 量化保留蜂鸣器的音准怪癖。
+*   **鼓组**：默认关闭；`--drums noise` 加混合噪声鼓层。
+*   **定位**：多蜂鸣器不是 PC-98 硬件写实，是“蜂鸣器合奏”；单蜂鸣器模式才是早期 PC-98 / PC speaker 的一声道写法。
+
+```bash
+python experimental/beeper-midi-synth/beeper_synth.py your_song.mid -o multi.wav
+python experimental/beeper-midi-synth/beeper_synth.py your_song.mid -o multi.wav --voices 24
+python experimental/beeper-midi-synth/beeper_synth.py your_song.mid -o beeper.wav --voices 1 --arpeggio-hz 50
+python experimental/beeper-midi-synth/beeper_synth.py your_song.mid -o multi.wav --drums noise
+```
+
+详见 [experimental/beeper-midi-synth/README_zh.md](experimental/beeper-midi-synth/README_zh.md)。
 
 ### 🧪 实验性分支：支持 SSG 的 NECOPN (`necopn-drv-reverse-gai`)
 位于 `experimental/necopn-drv-reverse-gai` 目录下。这是一个基于原版 NECOPN 驱动的实验性 Python 渲染器，但加入了 **SSG（方波音源）合成**以参与 MIDI 播放。
@@ -109,10 +131,18 @@ python experimental/opn-midi-synth/opn_synth.py your_song.mid --solo ssg --durat
 *   **设计来源**：通道分配逻辑参考了 `MID2VGM` 工具。该工具通过静态绑定整轨音量最轻（CC7峰值最低）的通道给 SSG，来节省 FM 复音数。
 *   **理论架构**：理论上可以做到即时（实时）播放 MIDI 时加入 SSG 响应。
 *   **已知限制**：目前并不完善。因为 `NECOPN` 是基于实时事件流的驱动（无法像离线全局分配那样预知未来），存在**分配抖动**的固有缺陷——在复杂密集的曲目中，同一通道的音符可能在 FM 和 SSG 之间反复横跳，SSG 槽位也会被混乱抢占，导致音色不连贯。
+*   **IBGM 鼓模式（`--drum-mode ssg`）**：这是和上面动态 SSG 旋律并列的另一套模式——6 FM 旋律 + 3 SSG 鼓；ch9 只接 35/36/37/38/40（35/36 纯音，37/38/40 tone+noise）；MIXER 低有效、`VOL=0x10` 是 envelope enable、先空闲先用、同槽覆盖、同一时刻只有一面鼓；不依赖 RHY；35/36/37/38/40 之外静音，和 IBGM 表一致。
 *   **免责声明**：这是复现工具的架构扩展，**并非** `NECOPN.DRV` 的原生行为（原驱动完全未初始化 SSG 寄存器）。请谨慎食用。
 
 ### 💻 指令 (实验性)
 参数说明 
+
+```bash
+# IBGM 鼓模式：6 FM 旋律 + ch9 的 5 音 SSG 鼓
+python experimental/necopn-drv-reverse-gai/player.py your_song.mid -o ibgm.wav --drum-mode ssg
+```
+
+--drum-mode {native,ssg}	鼓模式。native=OPNA 节奏/ADPCM/RHY；ssg=IBGM 风格 ch9→3 槽 SSG 鼓（5 音、VOL 单音）。
 
 --pure-ssg	纯 SSG 模式。彻底禁用 FM，强制所有音符使用 3 个 SSG 通道，满了就踢掉最老的音（体验纯正 3 音源大逃杀）。
 

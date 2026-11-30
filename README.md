@@ -90,8 +90,9 @@ Located in `experimental/opn-midi-synth`, this takes the idea to its limit: **dr
 *   **How it differs from `necopn-drv-reverse-gai`**: GAI bolts SSG onto a 6-FM layout and routes dynamically at runtime, which causes allocation jitter. The OPN version treats SSG as a **fixed section**: every MIDI channel is locked to the FM group or the SSG group at load time, and allocation only happens inside that group, so a channel never jumps between FM and SSG.
 *   **Voice stealing**: reuses NECOPN's "battle royale" — same-channel released slot → free slot in the group → oldest slot on the highest MIDI channel; the note is dropped if the stolen channel number is lower.
 *   **SSG envelopes**: modelled on the **MID2VGM beta 5** SSG instrument table (psgtick ≈ 11.6 ms, decay2 up to 1.67 s/step), so notes sustain and ring out instead of being short plucks.
+*   **GBGM fixed-map submode (`--mode gbgm`)**: ch0–2 FM, ch3–5 SSG, ch9 15 SSG drums, ch6–15 dropped; no dynamic allocation; ch3 and the drums share SSG A. The default `--mode opn` remains 3 FM + 3 SSG all-melody.
 *   **Core**: fmgen OPNA ch0-2 + SSG, used as an OPN (its FM channels are register-compatible with the YM2203).
-*   **Known costs**: GM MIDI is not written for 3 FM + 3 SSG, so songs with more than 6 melodic channels drop or steal notes; drums are gone entirely; SSG is a square wave, so pianos, strings and long pads sound noticeably "electronic". This is an OPN arrangement, not a NECOPN reproduction.
+*   **Known costs**: GM MIDI is not written for 3 FM + 3 SSG, so songs with more than 6 melodic channels drop or steal notes; the default `opn` mode drops drums entirely, the `gbgm` mode has 15 SSG drums but they cut ch3; SSG is a square wave, so pianos, strings and long pads sound noticeably "electronic". This is an OPN arrangement, not a NECOPN reproduction.
 *   **Disclaimer**: an experimental arrangement tool, **not** the original `NECOPN.DRV` behavior.
 
 ```bash
@@ -99,9 +100,30 @@ python experimental/opn-midi-synth/opn_synth.py your_song.mid -o out.wav
 python experimental/opn-midi-synth/opn_synth.py your_song.mid --list-channels
 python experimental/opn-midi-synth/opn_synth.py your_song.mid --ssg-channels 3,4,5
 python experimental/opn-midi-synth/opn_synth.py your_song.mid --solo ssg --duration 10 -o ssg.wav
+python experimental/opn-midi-synth/opn_synth.py your_song.mid --mode gbgm -o gbgm.wav
 ```
 
 See [experimental/opn-midi-synth/README_zh.md](experimental/opn-midi-synth/README_zh.md).
+
+### 🧪 Experimental: Multi-Beeper MIDI Synth (`beeper-midi-synth`)
+Located in `experimental/beeper-midi-synth`. This turns the beeper into **N square-wave voices**:
+the default is 16 voices, one beeper per note, so the full MIDI polyphony plays; `--voices 1`
+returns to the single-beeper + fast-arpeggio mode.
+
+*   **Multi-beeper (default)**: `--voices 16`, one 50% square-wave voice per note; when the pool is full it steals the earliest/lowest-velocity voice; 2 ms fades and peak normalization.
+*   **Single beeper**: `--voices 1`, 1-bit square + fast arpeggio; volume can use sigma-delta pulse density, `--onoff` returns to pure 1-bit.
+*   **Pitch**: 8253 timer `f = 1193182 / divisor`; PIT quantization keeps the beeper's tuning quirks.
+*   **Drums**: off by default; `--drums noise` adds a hybrid noise drum layer.
+*   **Positioning**: the multi-beeper mode is not PC-98 hardware accuracy — it is a "beeper ensemble"; the single-beeper mode is the one-channel PC-98 / PC speaker trick.
+
+```bash
+python experimental/beeper-midi-synth/beeper_synth.py your_song.mid -o multi.wav
+python experimental/beeper-midi-synth/beeper_synth.py your_song.mid -o multi.wav --voices 24
+python experimental/beeper-midi-synth/beeper_synth.py your_song.mid -o beeper.wav --voices 1 --arpeggio-hz 50
+python experimental/beeper-midi-synth/beeper_synth.py your_song.mid -o multi.wav --drums noise
+```
+
+See [experimental/beeper-midi-synth/README_zh.md](experimental/beeper-midi-synth/README_zh.md).
 
  ### 🧪 Experimental: NECOPN with SSG Support (`necopn-drv-reverse-gai`)
 Located in the `experimental/necopn-drv-reverse-gai` directory, this is a highly experimental Python renderer based on the original NECOPN driver, but extended with **SSG (Software-Controlled Sound Generator) synthesis** to participate in MIDI playback.
@@ -109,10 +131,19 @@ Located in the `experimental/necopn-drv-reverse-gai` directory, this is a highly
 *   **Inspiration**: The allocation logic is inspired by the `MID2VGM` tool, which statically binds the quietest MIDI channels (lowest CC7 peak) to SSG channels to save FM polyphony.
 *   **Architecture**: Theoretically capable of providing real-time SSG responses during streaming MIDI playback.
 *   **Known Limitations**: Currently highly imperfect. Because `NECOPN` relies on real-time streaming decisions (unlike offline global allocation), it cannot predict future notes. This results in the intrinsic flaw of **allocation jitter**—in dense musical passages, notes may jump erratically between FM and SSG, and SSG slots may be chaotically stolen, causing inconsistent timbres.
+*   **IBGM drum mode (`--drum-mode ssg`)**: a separate mode from the dynamic SSG melody above — 6 FM melody + 3 SSG drums; ch9 accepts only 35/36/37/38/40 (35/36 pure tone, 37/38/40 tone+noise); MIXER is active-low, `VOL=0x10` is envelope enable, first-free-first, same-slot overwrite, only one drum at a time; no RHY dependency; all other drum notes are silent, matching the IBGM table.
 *   **Disclaimer**: This is an architectural extension, **not** the original behavior of `NECOPN.DRV` (which completely ignores SSG registers). Use with caution.
 
 ### 💻 CLI Arguments (Experimental)
 Description 
+
+```bash
+# IBGM drum mode: 6 FM melody + ch9 five-note SSG drums
+python experimental/necopn-drv-reverse-gai/player.py your_song.mid -o ibgm.wav --drum-mode ssg
+```
+
+--drum-mode {native,ssg}	Drum mode. native=OPNA rhythm/ADPCM/RHY; ssg=IBGM-style ch9 → 3-slot SSG drums (5 notes, VOL one-at-a-time).
+
 --pure-ssg	Pure SSG Mode. Disables FM entirely. Forces all non-drum notes to share the 3 SSG channels with LRKO (Last Recently Killed Oldest) voice stealing.	
 
 --ssg-mode {off, manual, fm_first, ssg_first}	Sets the real-time routing strategy.
