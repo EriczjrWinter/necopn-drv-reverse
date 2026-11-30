@@ -1,11 +1,9 @@
-# OPN MIDI Synth（3 FM + 3 SSG）— 实验版
+# OPN MIDI Synth（3 FM + 3 SSG）
 
 一个“OPN 编制”的 MIDI 合成器原型：**丢掉鼓组，6 个声部全部给旋律**，
 其中 3 个 FM、3 个 SSG。用 NECOPN 的逆向驱动逻辑 + 组内大逃杀分配，
 固定每个 MIDI 通道的 FM/SSG 归属，避免 GAI 那套“同一通道一会儿 FM 一会儿 SSG”的音色横跳。
 
-> 位于本仓库 `experimental/opn-midi-synth`，是 `necopn-drv-reverse-gai` 的后续实验：
-> 不再按运行时负载动态溢出，而是把 SSG 当成固定编制。
 > 核心不是字面上的 YM2203，而是把 fmgen OPNA 当 OPN 用：只用 **ch0-2 的 3 个 FM + 3 个 SSG**；
 > ch3-5、ADPCM、节奏通道全部不碰。听感上等价于 3 FM + 3 SSG 的 OPN 编制。
 
@@ -33,6 +31,25 @@ python opn_synth.py your_song.mid --solo fm --duration 10 -o fm.wav
 ```
 
 输出是芯片原生 **55 555 Hz** 立体声 WAV；大多数播放器会自动重采样。
+
+### GBGM 固定映射（实验）
+
+`--mode gbgm` 不做自动分配，按 GBGM 文档的固定通道映射：
+
+- ch0–2 → FM 三槽
+- ch3–5 → SSG 三槽
+- ch9 → SSG 鼓（**15 面**：35–38、40–50；39 与 51–81 静音；走 SSG 通道 A）
+- ch6–15 → 丢弃
+
+```bash
+python opn_synth.py your_song.mid -o gbgm.wav --mode gbgm
+```
+
+GBGM 鼓表来自 `gbgm/tables/drum_ssg_map.json`：每面鼓 8 个寄存器
+（tone/noise/mixer/vol/env/shape），`vol=0x10` 是 envelope enable，MIXER 低有效。
+鼓和 ch3 共用 SSG A，所以鼓会盖掉 ch3 的旋律——这是 GBGM 固定映射的一部分。
+
+这个模式需要按 GBGM（3 FM + 3 SSG）编制的 MIDI；普通 6 FM 的 NECOPN 曲子套进来会丢 ch6/7、把 ch3–5 送进 SSG。
 
 ## 分配策略
 

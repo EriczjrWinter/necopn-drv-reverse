@@ -57,6 +57,17 @@ TIMER_A = 0x0E3                      # reg 0x26（reg 0x25 未写 = 0）
 TICK_HZ = 8_000_000 / 12.0 / (1024 - TIMER_A)      # ≈ 836.55 Hz
 BEND_RANGE_DEFAULT = 2               # DGROUP:0xE2，语义 = 弯音半音范围
 
+# IBGM 的鼓 → SSG 参数（source: drum_ssg_map.json，低有效语义已修正）。
+# mixer 0x88 = tone A on / noise A off（纯音）；0x80 = tone+noise 全开。
+# 3 个槽里只有当前槽写 VOL=0x10，其余写 0；MIXER 只决定“纯音/带噪声”。
+IBGM_DRUM = {
+    35: dict(tone=(128, 11), noise=12, mixer=0x88, vol=0x10, env=(243, 6), shape=0),
+    36: dict(tone=(52, 11), noise=20, mixer=0x88, vol=0x10, env=(192, 3), shape=0),
+    37: dict(tone=(94, 0), noise=2, mixer=0x80, vol=0x10, env=(208, 7), shape=0),
+    38: dict(tone=(32, 1), noise=4, mixer=0x80, vol=0x10, env=(82, 8), shape=0),
+    40: dict(tone=(78, 12), noise=12, mixer=0x80, vol=0x10, env=(159, 7), shape=0),
+}
+
 
 # ---------------------------------------------------------------- 音色
 @dataclass
@@ -169,6 +180,13 @@ class SsgState:
     base_tp: int = 0
 
 
+@dataclass
+class SsgDrumSlot:
+    note: int = 0
+    busy_until: float = 0.0
+    serial: int = 0
+
+
 class ChipUnit:
     def __init__(self, core: ChipCore, index: int, channels: int, first_chan: int):
         self.core = core
@@ -194,6 +212,7 @@ class NecopnSystem:
                  ssg_atten_db: float = 0.0,
                  drum_atten_db: float = 0.0,
                  fm_ssg_threshold: int = 4,
+                 drum_mode: str = "native",
                  ssg_plan=None):
         
         self.cores = list(cores)
@@ -215,6 +234,9 @@ class NecopnSystem:
         self.drum_atten_db = float(drum_atten_db)
         self.ssg_midi_channels = set(ssg_midi_channels)
         self.fm_ssg_threshold = max(1, int(fm_ssg_threshold))
+        self.drum_mode = drum_mode
+        self.ssg_drum_slots: List[SsgDrumSlot] = [SsgDrumSlot() for _ in range(3)]
+        self.ssg_drum_serial = 0
         self.ssg_plan = ssg_plan or {}
         self.ssg_chan_range = {ch: (start, start + peak)
                                for ch, (start, peak) in self.ssg_plan.items()}
@@ -281,7 +303,7 @@ class NecopnSystem:
             self._w(u, 0x25, (TIMER_A >> 8) & 0x03)
 
         # ---- SSG 初始化：只对第一颗（唯一一颗物理）芯片 ----
-        if self.ssg_mode != "off":
+        if self.ssg_mode != "off" or self.drum_mode == "ssg":
             u0 = self.units[0]
             # reg 0x07 低有效：0x3F = tone/noise 全禁
             self._w(u0, 0x07, 0x3F)
@@ -543,7 +565,10 @@ class NecopnSystem:
         velocity &= 0x7F
         if midi_ch in (9, 15):
             if velocity:
-                self._drum_note_on(velocity, note)
+                if self.drum_mode == "ssg":
+                    self.ssg_drum_note_on(note)
+                else:
+                    self._drum_note_on(velocity, note)
             return
         if velocity == 0:
             self.note_off(midi_ch, note)
@@ -595,6 +620,39 @@ class NecopnSystem:
             return
         level = VELOCITY_TABLE[velocity] >> 2
         self.drum(inst, level)
+
+    def ssg_drum_note_on(self, note: int) -> None:
+        """IBGM 风格的 ch9 → SSG 鼓：先空闲先用，当前槽 VOL=0x10，其余 0。"""
+        e = IBGM_DRUM.get(note)
+        if e is None:
+            return
+        free = [i for i, s in enumerate(self.ssg_drum_slots)
+                if s.busy_until <= self.time]
+        if free:
+            idx = free[0]
+        else:
+            idx = min(range(3), key=lambda i: (self.ssg_drum_slots[i].busy_until,
+                                               self.ssg_drum_slots[i].serial))
+        slot = self.ssg_drum_slots[idx]
+        slot.note = note
+        slot.busy_until = self.time + 0.30
+        self.ssg_drum_serial += 1
+        slot.serial = self.ssg_drum_serial
+
+        u0 = self.units[0]
+        tone_lo, tone_hi = e["tone"]
+        self._w(u0, 0x00 + idx * 2, tone_lo & 0xFF)
+        self._w(u0, 0x01 + idx * 2, tone_hi & 0x0F)
+        self._w(u0, 0x06, e["noise"] & 0x1F)
+        mixer = 0x80 if e["mixer"] == 0x80 else (0x80 | (1 << (3 + idx)))
+        self._w(u0, 0x07, mixer & 0xFF)
+        self._w(u0, 0x0B, e["env"][0] & 0xFF)
+        self._w(u0, 0x0C, e["env"][1] & 0xFF)
+        self._w(u0, 0x0D, e["shape"] & 0x0F)
+        for i in range(3):
+            self._w(u0, 0x08 + i, 0x00)
+        # 0x10 = bit4 envelope enable（不是音量 16！）；实际音量由硬件包络给
+        self._w(u0, 0x08 + idx, e["vol"] & 0x1F)
 
     def note_off(self, midi_ch: int, note: int) -> None:
         midi_ch &= 0x0F

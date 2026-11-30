@@ -125,7 +125,7 @@ def print_channels(stats, plan):
 
 # ---------------------------------------------------------------- 渲染
 def render(midi, out_path, clock=8_000_000, ssg_channels=(), ssg_atten_db=2.0,
-           tail=1.0, chunk=512, duration=None, solo=None):
+           tail=1.0, chunk=512, duration=None, solo=None, mode="opn"):
     events, _tpq, total_sec = parse_smf(open(midi, "rb").read())
     if duration:
         events = [e for e in events if e.t <= duration]
@@ -135,7 +135,8 @@ def render(midi, out_path, clock=8_000_000, ssg_channels=(), ssg_atten_db=2.0,
     core = YmfmCore(clock=clock)
     system = OpnSystem(core, clock=clock, ssg_channels=ssg_channels,
                        ssg_atten_db=ssg_atten_db,
-                       mute_fm=(solo == "ssg"), mute_ssg=(solo == "fm"))
+                       mute_fm=(solo == "ssg"), mute_ssg=(solo == "fm"),
+                       mode=mode)
     system.load_bank(voices, FMOCTAVE)
 
     sr = core.sample_rate()
@@ -205,6 +206,8 @@ def main(argv=None) -> int:
                     help="只渲染前 N 秒（试听/调试）")
     ap.add_argument("--solo", choices=("fm", "ssg"), default=None,
                     help="只留 FM 或只留 SSG，用来试听/调平衡")
+    ap.add_argument("--mode", choices=("opn", "gbgm"), default="opn",
+                    help="opn=3 FM+3 SSG 全旋律；gbgm=ch0-2 FM / ch3-5 SSG 固定映射")
     ap.add_argument("--list-channels", action="store_true")
     args = ap.parse_args(argv)
 
@@ -214,13 +217,20 @@ def main(argv=None) -> int:
 
     events, _tpq, total_sec = parse_smf(open(args.midi, "rb").read())
     stats = analyze_channels(events, total_sec)
-    manual = []
-    if args.ssg_channels.strip():
-        manual = [int(x) for x in args.ssg_channels.replace(" ", "").split(",") if x]
-    plan = choose_ssg(stats, manual)
+    if args.mode == "gbgm":
+        plan = [3, 4, 5]
+        print("GBGM 固定映射: ch0-2 FM / ch3-5 SSG / ch6-15 丢弃")
+    else:
+        manual = []
+        if args.ssg_channels.strip():
+            manual = [int(x) for x in args.ssg_channels.replace(" ", "").split(",") if x]
+        plan = choose_ssg(stats, manual)
     print_channels(stats, plan)
-    print(f"\nSSG 通道: {plan if plan else '(无，全部 FM)'}   "
-          f"FM 通道: {[ch for ch in stats if ch not in plan]}")
+    if args.mode == "gbgm":
+        print("\nGBGM 固定映射: SSG 通道 [3,4,5]  FM 通道 [0,1,2]  ch6-15 丢弃")
+    else:
+        print(f"\nSSG 通道: {plan if plan else '(无，全部 FM)'}   "
+              f"FM 通道: {[ch for ch in stats if ch not in plan]}")
     print(f"鼓组通道 {DRUM_CHANNELS} 已丢弃；总时长 {total_sec:.1f}s")
 
     if args.list_channels:
@@ -228,7 +238,8 @@ def main(argv=None) -> int:
 
     info = render(args.midi, args.out, clock=args.clock,
                   ssg_channels=plan, ssg_atten_db=args.ssg_atten_db,
-                  tail=args.tail, duration=args.duration, solo=args.solo)
+                  tail=args.tail, duration=args.duration, solo=args.solo,
+                  mode=args.mode)
     print(f"\nWAV -> {info['path']}  {info['sr']} Hz / {info['seconds']:.2f}s  "
           f"peak={info['peak']}/32767  rms={info['rms']:.0f}")
     return 0

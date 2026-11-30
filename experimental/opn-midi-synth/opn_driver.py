@@ -47,6 +47,26 @@ class SsgState:
 # MID2VGM：PSG 包络每 512/44100 秒推进一次（约 11.6 ms）。
 PSG_TICK = 512.0 / 44100.0
 
+# GBGM ch9 的 15 面 SSG 鼓（SSG 通道 A；source: gbgm/drum_ssg_map.json）。
+# 8 字节 = tone_lo, tone_hi, noise, mixer, vol, env_lo, env_hi, shape。
+GBGM_DRUM = {
+    35: (176, 7, 30, 128, 16, 232, 3, 0),
+    36: (31, 8, 26, 136, 16, 232, 3, 0),
+    37: (94, 0, 0, 128, 16, 188, 2, 9),
+    38: (225, 1, 11, 128, 16, 208, 7, 0),
+    40: (144, 1, 18, 129, 16, 8, 7, 0),
+    41: (176, 4, 11, 136, 16, 208, 7, 0),
+    42: (19, 0, 0, 128, 16, 176, 4, 0),
+    43: (188, 2, 11, 136, 16, 208, 7, 0),
+    44: (24, 0, 0, 128, 16, 176, 4, 0),
+    45: (38, 2, 0, 136, 16, 220, 5, 0),
+    46: (18, 0, 0, 128, 16, 184, 11, 0),
+    47: (224, 1, 0, 136, 16, 220, 5, 0),
+    48: (164, 1, 0, 136, 16, 220, 5, 0),
+    49: (221, 1, 0, 136, 0, 16, 39, 0),
+    50: (94, 1, 0, 136, 16, 220, 5, 0),
+}
+
 
 class OpnSystem:
     """一颗 OPN（3 FM + 3 SSG）的 6 槽旋律合成器。"""
@@ -56,13 +76,15 @@ class OpnSystem:
                  ssg_atten_db: float = 2.0,
                  bend_range: int = BEND_RANGE_DEFAULT,
                  mute_fm: bool = False,
-                 mute_ssg: bool = False):
+                 mute_ssg: bool = False,
+                 mode: str = "opn"):
         self.core = core
         self.clock = clock
         self.bend_range = bend_range
         self.ssg_atten_db = float(ssg_atten_db)
         self.mute_fm = bool(mute_fm)
         self.mute_ssg = bool(mute_ssg)
+        self.mode = mode
 
         self.n_ch = 6
         self.slots: List[Slot] = [
@@ -75,6 +97,10 @@ class OpnSystem:
 
         self.ch_group = {ch: ("ssg" if ch in set(ssg_channels) else "fm")
                          for ch in range(16)}
+        if mode == "gbgm":
+            # GBGM：ch0-2 FM、ch3-5 SSG、ch9 SSG 鼓、其余丢弃。
+            self.ch_group = {0: "fm", 1: "fm", 2: "fm",
+                             3: "ssg", 4: "ssg", 5: "ssg"}
         self.programs = [0] * 16
         self.bend14 = [8192] * 16
         self.serial = 0
@@ -249,6 +275,22 @@ class OpnSystem:
     def _ssg_reg_vol(self, st: SsgState) -> int:
         return max(0, min(15, int(round(st.target * st.level / 15.0))))
 
+    def _gbgm_drum(self, note: int) -> None:
+        """GBGM ch9 → SSG 通道 A 的 15 面鼓；其他音静音。"""
+        e = GBGM_DRUM.get(note)
+        if e is None:
+            return
+        lo, hi, noise, mixer, vol, env_lo, env_hi, shape = e
+        self._w(0x00, lo & 0xFF)
+        self._w(0x01, hi & 0x0F)
+        self._w(0x06, noise & 0x1F)
+        self._w(0x07, mixer & 0xFF)
+        self._w(0x08, vol & 0x1F)
+        self._w(0x0B, env_lo & 0xFF)
+        self._w(0x0C, env_hi & 0xFF)
+        self._w(0x0D, shape & 0x0F)
+        self.ssg_states[0].state = "drum"
+
     def _ssg_trigger(self, gch: int, midi_ch: int, note: int, velocity: int) -> None:
         n = self._ssg_note(midi_ch, note)
         level = VELOCITY_TABLE[velocity & 0x7F]
@@ -280,7 +322,7 @@ class OpnSystem:
         self.ssg_accum -= PSG_TICK
         for gch in range(3):
             st = self.ssg_states[gch]
-            if st.state == "idle":
+            if st.state in ("idle", "drum"):
                 continue
             attack, d1, d2, param = st.env
             if st.state == "attack":
@@ -363,6 +405,12 @@ class OpnSystem:
         midi_ch &= 0x0F
         note &= 0x7F
         velocity &= 0x7F
+        if self.mode == "gbgm" and midi_ch not in (0, 1, 2, 3, 4, 5, 9):
+            return
+        if self.mode == "gbgm" and midi_ch == 9:
+            if velocity:
+                self._gbgm_drum(note)
+            return
         if midi_ch in (9, 15):
             return                      # 鼓组放弃
         if velocity == 0:

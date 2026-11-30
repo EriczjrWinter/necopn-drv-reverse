@@ -200,6 +200,8 @@ def main(argv=None) -> int:
                     help="SSG 相对 FM 的衰减（dB），默认 1.0")
     ap.add_argument("--drum-atten-db", type=float, default=0.0,
                     help="鼓相对 FM 的衰减（dB），默认 0.0")
+    ap.add_argument("--drum-mode", choices=["native", "ssg"], default="native",
+                    help="native=OPNA 节奏/ADPCM；ssg=IBGM 风格 ch9→三槽 SSG 鼓（5 音）")
     ap.add_argument("--pure-ssg", action="store_true",
                     help="纯 SSG 模式：屏蔽 FM，所有音符由 3 个 SSG 槽硬扛（LRKO 抢占）")
     args = ap.parse_args(argv)
@@ -247,6 +249,7 @@ def main(argv=None) -> int:
                           ssg_midi_channels=ssg_chs,
                           ssg_atten_db=args.ssg_atten_db,
                           drum_atten_db=args.drum_atten_db,
+                          drum_mode=args.drum_mode,
 						  pure_ssg=args.pure_ssg)
     system.load_bank(voices, fmoctave)
     if args.trace: system.trace = []
@@ -267,6 +270,8 @@ def main(argv=None) -> int:
     if args.ssg_mode != "off":
         print(f"SSG: {args.ssg_mode}  槽位 3  atten={args.ssg_atten_db:.1f}dB"
               + (f"  MIDI 通道={ssg_chs}" if args.ssg_mode == "manual" else ""))
+    if args.drum_mode == "ssg":
+        print("鼓: IBGM 风格 ch9→SSG（3 槽，5 音，VOL 单音）")
 
     pcm = render(system, sys_cores, events, total_sec, sr,
                  tail=args.tail,
